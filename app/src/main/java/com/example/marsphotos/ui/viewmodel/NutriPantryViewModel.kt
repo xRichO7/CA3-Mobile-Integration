@@ -1,12 +1,9 @@
 package com.example.marsphotos.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
-import com.example.marsphotos.data.PantryRepository
-import com.example.marsphotos.model.FoodItem
-import com.example.marsphotos.model.GroceryItem
 import com.example.marsphotos.model.MealEntry
 import com.example.marsphotos.model.MealType
-import com.example.marsphotos.model.NutriPantryUiState
+import com.example.marsphotos.model.NutriUiState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,61 +12,36 @@ import java.util.UUID
 
 class NutriPantryViewModel : ViewModel() {
 
-    private val _uiState = MutableStateFlow(
-        NutriPantryUiState(
-            mealEntries = PantryRepository.initialMealEntries,
-            pantryItems = PantryRepository.initialPantry,
-            groceryItems = PantryRepository.initialGroceryList,
-            availableFoods = PantryRepository.sampleFoods
-        )
-    )
-    val uiState: StateFlow<NutriPantryUiState> = _uiState.asStateFlow()
+    private val _uiState = MutableStateFlow(NutriUiState())
+    val uiState: StateFlow<NutriUiState> = _uiState.asStateFlow()
 
-    fun openAddMealDialog(mealType: MealType) {
-        _uiState.update {
-            it.copy(
-                isAddMealDialogOpen = true,
-                selectedMealTypeForAdd = mealType
-            )
-        }
+    fun openAddDialog(mealType: MealType) {
+        _uiState.update { it.copy(isAddDialogOpen = true, activeAddMealType = mealType) }
     }
 
-    fun closeAddMealDialog() {
-        _uiState.update { it.copy(isAddMealDialogOpen = false) }
+    fun closeAddDialog() {
+        _uiState.update { it.copy(isAddDialogOpen = false) }
     }
 
-    fun addMealEntry(foodItem: FoodItem, quantityGrams: Int) {
+    fun logFood(name: String, grams: Int, calories: Int, protein: Int, carbs: Int, fat: Int) {
         val currentState = _uiState.value
         val newEntry = MealEntry(
             id = UUID.randomUUID().toString(),
-            mealType = currentState.selectedMealTypeForAdd,
-            foodItem = foodItem,
-            quantityGrams = quantityGrams,
-            timeString = "8:00 AM",
-            dateString = currentState.selectedDate
+            mealType = currentState.activeAddMealType,
+            foodName = name,
+            quantityGrams = grams,
+            calories = (calories * grams) / 100,
+            protein = (protein * grams) / 100,
+            carbs = (carbs * grams) / 100,
+            fat = (fat * grams) / 100
         )
 
-        // Auto-deduct quantity from Pantry stock
-        val updatedPantry = currentState.pantryItems.map { pantryItem ->
-            if (pantryItem.name.equals(foodItem.name, ignoreCase = true)) {
-                val newQty = (pantryItem.currentQtyGrams - quantityGrams).coerceAtLeast(0)
-                pantryItem.copy(currentQtyGrams = newQty)
+        // Automatically deduct quantity from pantry stock
+        val updatedPantry = currentState.pantryItems.map { pantry ->
+            if (pantry.name.equals(name, ignoreCase = true)) {
+                pantry.copy(currentQtyGrams = (pantry.currentQtyGrams - grams).coerceAtLeast(0))
             } else {
-                pantryItem
-            }
-        }
-
-        // Auto-add to grocery list if stock falls below minimum
-        val updatedGrocery = currentState.groceryItems.toMutableList()
-        updatedPantry.filter { it.isLowStock }.forEach { lowStockItem ->
-            if (updatedGrocery.none { it.name.equals(lowStockItem.name, ignoreCase = true) }) {
-                updatedGrocery.add(
-                    GroceryItem(
-                        id = UUID.randomUUID().toString(),
-                        name = lowStockItem.name,
-                        qtyNeeded = 500
-                    )
-                )
+                pantry
             }
         }
 
@@ -77,60 +49,39 @@ class NutriPantryViewModel : ViewModel() {
             it.copy(
                 mealEntries = it.mealEntries + newEntry,
                 pantryItems = updatedPantry,
-                groceryItems = updatedGrocery,
-                isAddMealDialogOpen = false
+                isAddDialogOpen = false
             )
         }
     }
 
-    fun deleteMealEntry(entryId: String) {
+    fun deleteEntry(entryId: String) {
         val currentState = _uiState.value
-        val entryToDelete = currentState.mealEntries.find { it.id == entryId } ?: return
+        val entry = currentState.mealEntries.find { it.id == entryId } ?: return
 
-        // Restore pantry quantity when entry is deleted
-        val updatedPantry = currentState.pantryItems.map { pantryItem ->
-            if (pantryItem.name.equals(entryToDelete.foodItem.name, ignoreCase = true)) {
-                pantryItem.copy(currentQtyGrams = pantryItem.currentQtyGrams + entryToDelete.quantityGrams)
+        val updatedPantry = currentState.pantryItems.map { pantry ->
+            if (pantry.name.equals(entry.foodName, ignoreCase = true)) {
+                pantry.copy(currentQtyGrams = pantry.currentQtyGrams + entry.quantityGrams)
             } else {
-                pantryItem
+                pantry
             }
         }
 
         _uiState.update {
             it.copy(
-                mealEntries = it.mealEntries.filter { entry -> entry.id != entryId },
+                mealEntries = it.mealEntries.filter { e -> e.id != entryId },
                 pantryItems = updatedPantry
             )
         }
     }
 
-    fun toggleGroceryItem(groceryId: String) {
-        val currentState = _uiState.value
-        val groceryItem = currentState.groceryItems.find { it.id == groceryId } ?: return
-        val newIsBought = !groceryItem.isBought
-
-        // Replenish pantry stock if marked as bought
-        val updatedPantry = if (newIsBought) {
-            currentState.pantryItems.map { item ->
-                if (item.name.equals(groceryItem.name, ignoreCase = true)) {
-                    item.copy(currentQtyGrams = item.currentQtyGrams + groceryItem.qtyNeeded)
-                } else {
-                    item
-                }
+    fun restockPantryItem(name: String, addGrams: Int) {
+        _uiState.update { state ->
+            val updated = state.pantryItems.map { item ->
+                if (item.name.equals(name, ignoreCase = true)) {
+                    item.copy(currentQtyGrams = item.currentQtyGrams + addGrams)
+                } else item
             }
-        } else {
-            currentState.pantryItems
-        }
-
-        val updatedGrocery = currentState.groceryItems.map { item ->
-            if (item.id == groceryId) item.copy(isBought = newIsBought) else item
-        }
-
-        _uiState.update {
-            it.copy(
-                groceryItems = updatedGrocery,
-                pantryItems = updatedPantry
-            )
+            state.copy(pantryItems = updated)
         }
     }
 }
